@@ -10,6 +10,6 @@ class RestoreTenantContext
 {
     public function handle(TenantJob $job, Closure $next): void
     {
-        app(TenantContext::class)->run($job->tenantId, fn () => $next($job));
+        app(TenantContext::class)->run($job->tenantId, fn() => $next($job));
     }
 }
