@@ -1,0 +1,100 @@
+# Development setup. See "Setup with Docker" in README.md.
+
+x-app: &app
+  image: cold-chain-app
+  pull_policy: never
+  env_file: .env
+  environment:
+    DB_HOST: mysql
+    DB_USERNAME: coldchain
+    DB_PASSWORD: coldchain
+    REDIS_HOST: redis
+    DEMO_WEBHOOK_URL: http://receiver:9000/webhooks
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+
+services:
+  app:
+    <<: *app
+    build: .
+    pull_policy: build
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    environment:
+      DB_HOST: mysql
+      DB_USERNAME: coldchain
+      DB_PASSWORD: coldchain
+      REDIS_HOST: redis
+      DEMO_WEBHOOK_URL: http://receiver:9000/webhooks
+      PHP_CLI_SERVER_WORKERS: 4
+    command: php artisan serve --host=0.0.0.0 --port=8000 --no-reload
+
+  migrate:
+    <<: *app
+    command: php artisan migrate --force
+    depends_on:
+      mysql:
+        condition: service_healthy
+    restart: "no"
+
+  worker-readings:
+    <<: *app
+    command: php artisan queue:work redis --queue=readings --sleep=1
+    deploy:
+      replicas: 2
+
+  worker-webhooks:
+    <<: *app
+    command: php artisan queue:work redis --queue=webhooks,default --sleep=1
+    deploy:
+      replicas: 2
+
+  worker-webhooks-slow:
+    <<: *app
+    command: php artisan queue:work redis --queue=webhooks-slow --sleep=1
+
+  scheduler:
+    <<: *app
+    command: php artisan schedule:work
+
+  receiver:
+    image: node:26-alpine
+    working_dir: /app
+    volumes:
+      - ./scripts:/app/scripts:ro
+    command: node scripts/webhook-receiver.mjs --host 0.0.0.0 --fail-first 1
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: cold_chain
+      MYSQL_USER: coldchain
+      MYSQL_PASSWORD: coldchain
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ucoldchain", "-pcoldchain"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    # Append-only persistence, so queued readings survive a restart.
+    command: redis-server --appendonly yes --maxmemory-policy noeviction
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  mysql-data:
+  redis-data:
